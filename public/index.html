@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ダッシュボード - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html" class="active">ダッシュボード</a>
+  <a href="/jobnets-list.html">ジョブネット</a>
+  <a href="/jobs.html">ジョブ</a>
+  <a href="/runs.html">実行履歴</a>
+</nav>
+<main>
+  <h1>ダッシュボード</h1>
+
+  <div class="card">
+    <div class="summary-grid" id="summary-grid">
+      <div class="summary-tile"><div class="num">-</div><div class="label">読み込み中...</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:4px;">
+      <h2 style="margin:0;">実行中・異常終了</h2>
+      <span class="spacer"></span>
+      <a href="/runs.html" class="link-btn">実行履歴をすべて見る</a>
+    </div>
+    <div id="active-list"><p class="empty">読み込み中...</p></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:4px;">
+      <h2 style="margin:0;">直近の結果</h2>
+      <span class="spacer"></span>
+      <a href="/jobnets-list.html" class="link-btn">ジョブネット一覧へ</a>
+    </div>
+    <div id="recent-list"><p class="empty">読み込み中...</p></div>
+  </div>
+</main>
+<script type="module">
+import { STATUS_LABEL } from '/js/graph.js';
+import { escapeHtml, triggerTag } from '/js/ui.js';
+
+function fmtTime(s) {
+  return s ? s.replace('T', ' ').slice(0, 19) : '-';
+}
+
+function runRow(r) {
+  return `
+    <a href="/run.html?id=${r.id}" class="list-row" style="text-decoration:none; color:inherit;">
+      <span class="badge badge-${r.status}">${STATUS_LABEL[r.status] ?? r.status}</span>
+      <div style="flex:1;">
+        <div class="title">${escapeHtml(r.jobnet_name)} ${triggerTag(r.trigger)}</div>
+        <div class="sub">#${r.id} ・ 開始 ${fmtTime(r.started_at)}${r.ended_at ? ` ・ 終了 ${fmtTime(r.ended_at)}` : ''}</div>
+      </div>
+    </a>
+  `;
+}
+
+async function load() {
+  const runs = await fetch('/api/runs').then((r) => r.json());
+
+  const running = runs.filter((r) => r.status === 'running');
+  const failed = runs.filter((r) => r.status === 'failed');
+  const success = runs.filter((r) => r.status === 'success');
+
+  document.getElementById('summary-grid').innerHTML = `
+    <div class="summary-tile running"><div class="num">${running.length}</div><div class="label">実行中</div></div>
+    <div class="summary-tile failed"><div class="num">${failed.length}</div><div class="label">異常終了</div></div>
+    <div class="summary-tile"><div class="num">${success.length}</div><div class="label">正常終了（直近50件中）</div></div>
+    <div class="summary-tile"><div class="num">${runs.length}</div><div class="label">実行履歴（直近50件）</div></div>
+  `;
+
+  const active = [...running, ...failed];
+  const activeEl = document.getElementById('active-list');
+  activeEl.innerHTML = active.length === 0
+    ? '<p class="empty">実行中・異常終了の処理はありません。</p>'
+    : active.slice(0, 10).map(runRow).join('');
+
+  const recentEl = document.getElementById('recent-list');
+  recentEl.innerHTML = runs.length === 0
+    ? '<p class="empty">実行履歴はまだありません。</p>'
+    : runs.slice(0, 8).map(runRow).join('');
+}
+
+load();
+</script>
+</body>
+</html>

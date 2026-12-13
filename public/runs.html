@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>実行履歴 - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html">ダッシュボード</a>
+  <a href="/jobnets-list.html">ジョブネット</a>
+  <a href="/jobs.html">ジョブ</a>
+  <a href="/runs.html" class="active">実行履歴</a>
+</nav>
+<main>
+  <h1>実行履歴</h1>
+  <form class="card row wrap" id="filters">
+    <label>ジョブネット名<input name="name" type="search"></label>
+    <label>開始日<input name="from" type="date"></label>
+    <label>終了日<input name="to" type="date"></label>
+    <label>状態<select name="status"><option value="">すべて</option>
+      <option value="running">実行中</option><option value="success">正常終了</option>
+      <option value="failed">異常終了</option><option value="aborted">中断</option></select></label>
+    <label>起動契機<select name="trigger"><option value="">すべて</option>
+      <option value="manual">手動</option><option value="schedule">定期</option><option value="nested">ネスト</option></select></label>
+    <button>検索</button><a href="/runs.html">リセット</a>
+  </form>
+  <div class="row"><button id="prev">前へ</button><span id="count"></span><button id="next">次へ</button></div>
+
+  <div class="card">
+    <table>
+      <thead><tr><th>実行ID</th><th>ジョブネット</th><th>起動契機</th><th>状態</th><th>開始</th><th>終了</th><th></th></tr></thead>
+      <tbody id="run-list"><tr><td colspan="7" class="empty">読み込み中...</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script type="module">
+import { STATUS_LABEL } from '/js/graph.js';
+import { escapeHtml, triggerTag } from '/js/ui.js';
+
+async function load() {
+  const params = new URLSearchParams(location.search);
+  for (const field of document.querySelectorAll('#filters [name]')) field.value = params.get(field.name) || '';
+  const response = await fetch('/api/runs?'+params);
+  const runs = await response.json();
+  const page = Number(response.headers.get('X-Page'));
+  const total = Number(response.headers.get('X-Total'));
+  document.getElementById('count').textContent = `全${total}件　${page} / ${Math.max(1, Math.ceil(total/50))} ページ`;
+  for (const [id,delta] of [['prev',-1],['next',1]]) {
+    const button = document.getElementById(id);
+    button.disabled = delta < 0 ? page === 1 : page*50 >= total;
+    button.onclick = () => { params.set('page',page+delta); location.search = params; };
+  }
+  const tbody = document.getElementById('run-list');
+  if (runs.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">実行履歴はまだありません。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = runs.map((r) => `
+    <tr>
+      <td>${r.id}</td>
+      <td>${escapeHtml(r.jobnet_name)}</td>
+      <td>${triggerTag(r.trigger)}</td>
+      <td><span class="badge badge-${r.status}">${STATUS_LABEL[r.status] ?? r.status}</span></td>
+      <td>${r.started_at ?? '-'}</td>
+      <td>${r.ended_at ?? '-'}</td>
+      <td><a href="/run.html?id=${r.id}">詳細</a></td>
+    </tr>
+  `).join('');
+}
+
+load();
+</script>
+</body>
+</html>

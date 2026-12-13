@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>実行監視 - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html">ダッシュボード</a>
+  <a href="/jobnets-list.html">ジョブネット</a>
+  <a href="/jobs.html">ジョブ</a>
+  <a href="/runs.html" class="active">実行履歴</a>
+</nav>
+<main class="wide">
+  <div class="editor-header">
+    <a href="/runs.html" class="back-link">‹ 実行履歴</a>
+    <span style="color:#cbd5e1;">|</span>
+    <h1 id="title" style="margin:0; font-size:16px;">実行監視</h1>
+    <span class="badge" id="status-badge"></span>
+    <span id="trigger-tag"></span>
+    <span class="spacer"></span>
+    <span class="muted" id="started"></span>
+    <span class="muted" id="ended"></span>
+    <button type="button" class="danger" id="abort-btn" style="display:none;">中断</button>
+  </div>
+
+  <div class="editor-layout" id="layout">
+    <div class="editor-panel left" style="grid-column: 1 / span 2;">
+      <div class="canvas-area" style="padding:0;">
+        <div id="graph-container" class="graph-host"></div>
+      </div>
+    </div>
+    <div class="editor-panel right" id="log-panel">
+      <div class="panel-head">
+        <h2>実行ログ</h2>
+        <button type="button" class="icon-btn" id="log-collapse" data-label="パネルを開閉" title="パネルを開閉" aria-label="パネルを開閉"></button>
+      </div>
+      <div class="panel-body" id="log-body">
+        <p class="detail-empty">ノードを選ぶとログを表示します。</p>
+      </div>
+    </div>
+  </div>
+</main>
+<script type="module">
+import { GraphCanvas, STATUS_LABEL } from '/js/graph.js';
+import { jobTypeOf } from '/js/job-types.js';
+import { escapeHtml, triggerTag, confirmModal, toast } from '/js/ui.js';
+
+const runId = new URLSearchParams(location.search).get('id');
+let selectedNodeId = null;
+let timer = null;
+let canvas = null;
+let latestRun = null;
+
+const canvasEl = document.getElementById('graph-container');
+const layout = document.getElementById('layout');
+const logPanel = document.getElementById('log-panel');
+const logCollapseBtn = document.getElementById('log-collapse');
+
+function setLogPanelCollapsed(collapsed) {
+  layout.classList.toggle('right-collapsed', collapsed);
+  logPanel.classList.toggle('collapsed', collapsed);
+  logCollapseBtn.textContent = collapsed ? '‹' : '›';
+}
+logCollapseBtn.addEventListener('click', () => setLogPanelCollapsed(!logPanel.classList.contains('collapsed')));
+setLogPanelCollapsed(true);
+
+document.getElementById('abort-btn').addEventListener('click', async () => {
+  const ok = await confirmModal('実行中のジョブネットを中断しますか？実行中のジョブは強制終了されます。', { confirmLabel: '中断する', danger: true });
+  if (!ok) return;
+  const btn = document.getElementById('abort-btn');
+  btn.disabled = true;
+  const res = await fetch(`/api/runs/${runId}/abort`, { method: 'POST' });
+  const data = await res.json();
+  btn.disabled = false;
+  if (!res.ok) { toast(data.error); return; }
+  tick();
+});
+
+async function tick() {
+  const res = await fetch(`/api/runs/${runId}`);
+  if (!res.ok) {
+    document.getElementById('title').textContent = '実行が見つかりません';
+    clearInterval(timer);
+    return;
+  }
+  const run = await res.json();
+  render(run);
+  if (run.status !== 'running') clearInterval(timer);
+}
+
+function render(run) {
+  latestRun = run;
+  document.title = `#${run.id} ${run.jobnet_name} - Job Manager`;
+  document.getElementById('title').textContent = `実行 #${run.id}: ${run.jobnet_name}`;
+  const badge = document.getElementById('status-badge');
+  badge.textContent = STATUS_LABEL[run.status] ?? run.status;
+  badge.className = `badge badge-${run.status}`;
+  document.getElementById('trigger-tag').innerHTML = triggerTag(run.trigger);
+  document.getElementById('started').textContent = `開始: ${run.started_at}`;
+  document.getElementById('ended').textContent = run.ended_at ? `終了: ${run.ended_at}` : '';
+  document.getElementById('abort-btn').style.display = run.status === 'running' ? '' : 'none';
+
+  const statusMap = new Map(run.nodes.map((n) => [n.node_id, n.status]));
+  if (!canvas) {
+    canvas = new GraphCanvas(canvasEl, {
+      interactive: false,
+      statusOf: (id) => statusMap.get(id) ?? 'waiting',
+      onNodeClick: (id) => showLog(id),
+    });
+    canvas.setData(
+      run.nodes.map((n) => ({
+        id: n.node_id, label: n.job_name, icon: jobTypeOf(n.job_type).icon,
+        x: n.pos_x, y: n.pos_y,
+      })),
+      run.edges.map((e) => ({ from: e.from_node_id, to: e.to_node_id })),
+    );
+  } else {
+    canvas.updateStatuses((id) => statusMap.get(id) ?? 'waiting');
+  }
+
+  if (selectedNodeId != null) {
+    const n = run.nodes.find((x) => x.node_id === selectedNodeId);
+    if (n) renderLog(n);
+  }
+}
+
+function showLog(nodeId) {
+  selectedNodeId = nodeId;
+  setLogPanelCollapsed(false);
+  const n = latestRun?.nodes.find((x) => x.node_id === nodeId);
+  if (n) renderLog(n);
+}
+
+function renderLog(n) {
+  document.getElementById('log-body').innerHTML = `
+    <div class="detail-type-row">
+      <img src="${jobTypeOf(n.job_type).icon}" alt="">
+      ${escapeHtml(n.job_name)}
+    </div>
+    <div class="detail-section">
+      <div class="detail-label">状態</div>
+      <div class="detail-value">
+        <span class="badge badge-${n.status}">${STATUS_LABEL[n.status] ?? n.status}</span>
+        <span class="muted">試行 ${n.attempts} 回</span>
+        ${n.child_run ? `<a href="/run.html?id=${n.child_run}">子実行 #${n.child_run}</a>` : ''}
+        ${n.exit_code != null ? `<span class="muted"> exit ${n.exit_code}</span>` : ''}
+      </div>
+    </div>
+    <div class="detail-section">
+      <div class="detail-label">実行コマンド</div>
+      <div class="detail-value"><code>${escapeHtml(n.command)}</code></div>
+    </div>
+    <div class="detail-section">
+      <div class="detail-label">標準出力</div>
+      <div class="log-panel">${escapeHtml(n.stdout || '(出力なし)')}</div>
+    </div>
+    <div class="detail-section">
+      <div class="detail-label">標準エラー</div>
+      <div class="log-panel">${escapeHtml(n.stderr || '(出力なし)')}</div>
+    </div>
+  `;
+}
+
+tick();
+timer = setInterval(tick, 1000);
+</script>
+</body>
+</html>

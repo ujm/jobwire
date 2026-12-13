@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ジョブネット一覧 - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html">ダッシュボード</a>
+  <a href="/jobnets-list.html" class="active">ジョブネット</a>
+  <a href="/jobs.html">ジョブ</a>
+  <a href="/runs.html">実行履歴</a>
+</nav>
+<main>
+  <div class="page-header">
+    <h1 style="flex:1;">ジョブネット一覧</h1>
+    <a href="/jobnets.html"><button type="button">＋ 新規作成</button></a>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead><tr><th>ID</th><th>名前</th><th>説明</th><th>直近の状態</th><th>次回実行</th><th></th></tr></thead>
+      <tbody id="jobnet-list"><tr><td colspan="6" class="empty">読み込み中...</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script type="module">
+import { STATUS_LABEL } from '/js/graph.js';
+import { escapeHtml, confirmModal, toast } from '/js/ui.js';
+
+let jobnets = [];
+let latestRunByJobnet = new Map();
+
+async function loadAll() {
+  const [jnList, runs] = await Promise.all([
+    fetch('/api/jobnets').then((r) => r.json()),
+    fetch('/api/runs').then((r) => r.json()),
+  ]);
+  jobnets = jnList;
+  latestRunByJobnet = new Map();
+  for (const r of runs) {
+    if (!latestRunByJobnet.has(r.jobnet_id)) latestRunByJobnet.set(r.jobnet_id, r);
+  }
+  render();
+}
+
+function render() {
+  const tbody = document.getElementById('jobnet-list');
+  if (jobnets.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">ジョブネットがまだありません。「＋ 新規作成」から作成してください。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = jobnets.map((jn) => {
+    const run = latestRunByJobnet.get(jn.id);
+    const statusCell = run
+      ? `<span class="badge badge-${run.status}">${STATUS_LABEL[run.status] ?? run.status}</span>`
+      : '<span class="muted">実行なし</span>';
+    const nextRunCell = jn.next_run ? escapeHtml(jn.next_run) : '<span class="muted">未設定</span>';
+    return `
+      <tr>
+        <td>${jn.id}</td>
+        <td>${escapeHtml(jn.name)}</td>
+        <td>${escapeHtml(jn.description || '')}</td>
+        <td>${statusCell}</td>
+        <td>${nextRunCell}</td>
+        <td class="row">
+          <button class="small" data-run="${jn.id}">実行</button>
+          <a href="/jobnets.html?id=${jn.id}"><button type="button" class="small secondary">編集</button></a>
+          <button class="small danger" data-del="${jn.id}">削除</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+  tbody.querySelectorAll('[data-run]').forEach((b) => b.addEventListener('click', () => runJobnet(Number(b.dataset.run), b)));
+  tbody.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => removeJobnet(Number(b.dataset.del))));
+}
+
+async function runJobnet(id, btn) {
+  btn.disabled = true;
+  const res = await fetch(`/api/jobnets/${id}/run`, { method: 'POST' });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error); btn.disabled = false; return; }
+  location.href = `/run.html?id=${data.run_id}`;
+}
+
+async function removeJobnet(id) {
+  const ok = await confirmModal('このジョブネットを削除しますか？この操作は取り消せません。', { confirmLabel: '削除する', danger: true });
+  if (!ok) return;
+  const res = await fetch(`/api/jobnets/${id}`, { method: 'DELETE' });
+  if (!res.ok) return toast((await res.json()).error);
+  await loadAll();
+}
+
+loadAll();
+</script>
+</body>
+</html>

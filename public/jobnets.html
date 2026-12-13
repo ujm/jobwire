@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ジョブネット編集 - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html">ダッシュボード</a>
+  <a href="/jobnets-list.html" class="active">ジョブネット</a>
+  <a href="/jobs.html">ジョブ</a>
+  <a href="/runs.html">実行履歴</a>
+</nav>
+<main class="wide">
+  <div class="editor-header">
+    <a href="/jobnets-list.html" class="back-link" id="back-link">‹ ジョブネット一覧</a>
+    <span style="color:#cbd5e1;">|</span>
+    <input id="jobnet-name" class="editor-title" placeholder="ジョブネット名" autocomplete="off">
+    <button type="button" class="icon-btn" id="rename-btn" data-label="名前を編集" title="名前を編集" aria-label="名前を編集">✎</button>
+    <input id="jobnet-description" placeholder="説明（任意）" autocomplete="off"
+      style="width:220px; font-size:12.5px; padding:5px 8px; color:#64748b;">
+    <span class="unsaved-badge" id="unsaved-badge" style="display:none;">未保存</span>
+    <span class="spacer"></span>
+    <button type="button" class="secondary" id="schedule-btn">スケジュール</button>
+    <button type="button" id="save-btn">保存</button>
+  </div>
+
+  <div class="editor-layout" id="layout">
+    <div class="editor-panel left" id="left-panel">
+      <div class="panel-head">
+        <h2>ジョブを追加</h2>
+        <button type="button" class="icon-btn" id="left-collapse" data-label="パネルを開閉" title="パネルを開閉" aria-label="パネルを開閉">‹</button>
+      </div>
+      <div class="panel-body">
+        <details style="margin-bottom:12px"><summary>ジョブネット異常時の通知</summary><label>Webhook URL<input type="url" id="webhook" placeholder="https://…"></label>
+        <label>メールアドレス<input type="email" id="email"></label></details>
+        <div class="search-box"><input id="job-search" placeholder="ジョブを検索"></div>
+        <div class="palette-list" id="job-palette"></div>
+        <p class="muted" id="no-jobs-msg" style="display:none;">ジョブがまだありません。<a href="/jobs.html">ジョブ</a>で先に登録してください。</p>
+      </div>
+    </div>
+
+    <div class="editor-panel" style="padding:0; border:none;">
+      <div class="canvas-area">
+        <div class="canvas-toolbar">
+          <button type="button" class="icon-btn" id="undo-btn" data-label="元に戻す (Ctrl+Z)" title="元に戻す" aria-label="元に戻す" disabled>↺</button>
+          <button type="button" class="icon-btn" id="redo-btn" data-label="やり直す (Ctrl+Shift+Z)" title="やり直す" aria-label="やり直す" disabled>↻</button>
+          <span class="divider"></span>
+          <button type="button" class="layout-btn" id="auto-layout-btn">
+            <img src="/icons/jobnet/connect.svg" alt="">自動整列
+          </button>
+        </div>
+        <div class="canvas-zoom">
+          <button type="button" class="icon-btn" id="zoom-out" data-label="縮小" title="縮小" aria-label="縮小" style="width:28px;height:28px;">－</button>
+          <span class="zoom-value" id="zoom-value">100%</span>
+          <button type="button" class="icon-btn" id="zoom-in" data-label="拡大" title="拡大" aria-label="拡大" style="width:28px;height:28px;">＋</button>
+          <span class="divider"></span>
+          <button type="button" class="icon-btn" id="zoom-fit" data-label="全体表示" title="全体表示" aria-label="全体表示" style="width:28px;height:28px;">⛶</button>
+        </div>
+        <div class="graph-error-banner" id="graph-error" style="display:none;"></div>
+        <div id="graph-container" class="graph-host"></div>
+      </div>
+    </div>
+
+    <div class="editor-panel right" id="right-panel">
+      <div class="panel-head">
+        <button type="button" class="icon-btn" id="right-collapse" data-label="パネルを開閉" title="パネルを開閉" aria-label="パネルを開閉">›</button>
+        <h2>選択中のジョブ</h2>
+        <button type="button" class="icon-btn" id="clear-selection-btn" data-label="選択を解除" title="選択を解除" aria-label="選択を解除" style="display:none;">×</button>
+      </div>
+      <div class="panel-body" id="detail-body">
+        <p class="detail-empty">ノードまたは先行関係を選択すると詳細を表示します。<br>ダブルクリックまたは右クリックで共有ジョブの編集もできます。</p>
+      </div>
+    </div>
+  </div>
+</main>
+<script type="module">
+import { GraphCanvas } from '/js/graph.js';
+import { JOB_TYPES, jobTypeOf } from '/js/job-types.js';
+import { escapeHtml, confirmModal, toast, openModal } from '/js/ui.js';
+
+let jobs = [];
+let dirty = false;
+let jobnetId = new URLSearchParams(location.search).get('id');
+
+const nameInput = document.getElementById('jobnet-name');
+const descInput = document.getElementById('jobnet-description');
+const layout = document.getElementById('layout');
+const leftPanel = document.getElementById('left-panel');
+const rightPanel = document.getElementById('right-panel');
+
+const canvas = new GraphCanvas(document.getElementById('graph-container'), {
+  interactive: true,
+  onChange: markDirty,
+  errorMessage: showGraphError,
+  onSelectionChange: renderDetail,
+  onHistoryChange: updateHistoryButtons,
+  onZoomChange: updateZoomLabel,
+  onSave: doSave,
+  onNodeDblClick: editSharedJob,
+});
+
+function showGraphError(msg) {
+  const el = document.getElementById('graph-error');
+  el.textContent = msg;
+  el.style.display = '';
+  clearTimeout(showGraphError._t);
+  showGraphError._t = setTimeout(() => { el.style.display = 'none'; }, 4000);
+}
+
+function markDirty() {
+  dirty = true;
+  document.getElementById('unsaved-badge').style.display = '';
+}
+
+function clearDirty() {
+  dirty = false;
+  document.getElementById('unsaved-badge').style.display = 'none';
+}
+
+function updateHistoryButtons({ canUndo, canRedo }) {
+  document.getElementById('undo-btn').disabled = !canUndo;
+  document.getElementById('redo-btn').disabled = !canRedo;
+}
+
+function updateZoomLabel(z) {
+  document.getElementById('zoom-value').textContent = `${Math.round(z * 100)}%`;
+}
+
+function editSharedJob(jobId) {
+  window.open(`/jobs.html?edit=${jobId}`, '_blank');
+}
+
+function setLeftCollapsed(collapsed) {
+  layout.classList.toggle('left-collapsed', collapsed);
+  leftPanel.classList.toggle('collapsed', collapsed);
+  document.getElementById('left-collapse').textContent = collapsed ? '›' : '‹';
+}
+function setRightCollapsed(collapsed) {
+  layout.classList.toggle('right-collapsed', collapsed);
+  rightPanel.classList.toggle('collapsed', collapsed);
+  document.getElementById('right-collapse').textContent = collapsed ? '‹' : '›';
+}
+document.getElementById('left-collapse').addEventListener('click', () => setLeftCollapsed(!leftPanel.classList.contains('collapsed')));
+document.getElementById('right-collapse').addEventListener('click', () => setRightCollapsed(!rightPanel.classList.contains('collapsed')));
+
+document.getElementById('rename-btn').addEventListener('click', () => { nameInput.focus(); nameInput.select(); });
+document.getElementById('clear-selection-btn').addEventListener('click', () => canvas.clearSelection());
+document.getElementById('undo-btn').addEventListener('click', () => canvas.undo());
+document.getElementById('redo-btn').addEventListener('click', () => canvas.redo());
+document.getElementById('auto-layout-btn').addEventListener('click', () => canvas.autoLayout());
+document.getElementById('zoom-in').addEventListener('click', () => canvas.zoomIn());
+document.getElementById('zoom-out').addEventListener('click', () => canvas.zoomOut());
+document.getElementById('zoom-fit').addEventListener('click', () => canvas.zoomToFit());
+document.getElementById('job-search').addEventListener('input', (e) => renderPalette(e.target.value));
+nameInput.addEventListener('input', markDirty);
+const hook = document.getElementById('webhook');
+const email = document.getElementById('email');
+hook.oninput = email.oninput = markDirty;
+descInput.addEventListener('input', markDirty);
+document.getElementById('save-btn').addEventListener('click', doSave);
+document.getElementById('schedule-btn').addEventListener('click', openScheduleModal);
+
+const DOW_LABELS = ['日', '月', '火', '水', '木', '金', '土'];
+
+function buildCronFromForm(box) {
+  const preset = box.querySelector('#sched-preset').value;
+  const time = box.querySelector('#sched-time').value || '09:00';
+  const [hour, min] = time.split(':').map(Number);
+  if (preset === 'daily') return `${min} ${hour} * * *`;
+  if (preset === 'weekday') return `${min} ${hour} * * 1-5`;
+  if (preset === 'weekly') return `${min} ${hour} * * ${box.querySelector('#sched-dow').value}`;
+  if (preset === 'hourly') return `${box.querySelector('#sched-hourly-min').value || 0} * * * *`;
+  return box.querySelector('#sched-custom').value.trim();
+}
+
+function updateScheduleFormVisibility(box) {
+  const preset = box.querySelector('#sched-preset').value;
+  box.querySelector('#sched-time-row').style.display = (preset === 'daily' || preset === 'weekday' || preset === 'weekly') ? '' : 'none';
+  box.querySelector('#sched-dow-row').style.display = preset === 'weekly' ? '' : 'none';
+  box.querySelector('#sched-hourly-row').style.display = preset === 'hourly' ? '' : 'none';
+  box.querySelector('#sched-custom-row').style.display = preset === 'custom' ? '' : 'none';
+}
+
+async function openScheduleModal() {
+  if (!jobnetId) return;
+  let schedules = await fetch(`/api/jobnets/${jobnetId}/schedules`).then((r) => r.json());
+
+  const { box, close } = openModal(`
+    <h3 class="modal-title">スケジュール実行</h3>
+    <p class="modal-subtitle">このジョブネットを自動実行する時刻を設定します。保存ボタンとは別に即座に反映されます。</p>
+    <div class="schedule-list" id="sched-list"></div>
+    <div class="schedule-form">
+      <div class="row">
+        <select id="sched-preset">
+          <option value="daily">毎日</option>
+          <option value="weekday">平日(月〜金)</option>
+          <option value="weekly">毎週</option>
+          <option value="hourly">毎時</option>
+          <option value="custom">カスタム(cron式)</option>
+        </select>
+      </div>
+      <div class="row" id="sched-time-row">
+        <label class="muted" style="width:70px;">時刻</label>
+        <input type="time" id="sched-time" value="09:00">
+      </div>
+      <div class="row" id="sched-dow-row" style="display:none;">
+        <label class="muted" style="width:70px;">曜日</label>
+        <select id="sched-dow">${DOW_LABELS.map((l, i) => `<option value="${i}">${l}曜</option>`).join('')}</select>
+      </div>
+      <div class="row" id="sched-hourly-row" style="display:none;">
+        <label class="muted" style="width:70px;">毎時の分</label>
+        <input type="number" id="sched-hourly-min" min="0" max="59" value="0">
+      </div>
+      <div class="row" id="sched-custom-row" style="display:none;">
+        <label class="muted" style="width:70px;">cron式</label>
+        <input type="text" id="sched-custom" placeholder="分 時 日 月 曜日 (例: 0 9 * * *)">
+      </div>
+      <div class="schedule-error" id="sched-error"></div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button type="button" class="secondary" id="sched-close-btn">閉じる</button>
+        <button type="button" id="sched-add-btn">追加</button>
+      </div>
+    </div>
+  `, { wide: true });
+
+  function renderList() {
+    const el = box.querySelector('#sched-list');
+    el.innerHTML = schedules.length === 0
+      ? '<p class="schedule-empty">まだスケジュールがありません。</p>'
+      : schedules.map((s) => `
+        <div class="schedule-row${s.enabled ? '' : ' disabled'}" data-id="${s.id}">
+          <div style="flex:1;">
+            <div class="cron-expr">${escapeHtml(s.cron_expr)}</div>
+            <div class="next-run">${s.enabled ? (s.next_run ? `次回実行: ${escapeHtml(s.next_run)}` : '次回実行を計算できません') : '無効'}</div>
+          </div>
+          <button type="button" class="secondary small" data-toggle="${s.id}">${s.enabled ? '無効化' : '有効化'}</button>
+          <button type="button" class="danger small" data-delete="${s.id}">削除</button>
+        </div>
+      `).join('');
+    el.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', async () => {
+      const s = schedules.find((x) => x.id === Number(b.dataset.toggle));
+      const res = await fetch(`/api/schedules/${s.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !s.enabled }),
+      });
+      const updated = await res.json();
+      schedules = schedules.map((x) => x.id === updated.id ? updated : x);
+      renderList();
+    }));
+    el.querySelectorAll('[data-delete]').forEach((b) => b.addEventListener('click', async () => {
+      const ok = await confirmModal('このスケジュールを削除しますか？', { confirmLabel: '削除', danger: true });
+      if (!ok) return;
+      await fetch(`/api/schedules/${b.dataset.delete}`, { method: 'DELETE' });
+      schedules = schedules.filter((x) => x.id !== Number(b.dataset.delete));
+      renderList();
+    }));
+  }
+  renderList();
+
+  box.querySelector('#sched-preset').addEventListener('change', () => updateScheduleFormVisibility(box));
+  updateScheduleFormVisibility(box);
+
+  box.querySelector('#sched-add-btn').addEventListener('click', async () => {
+    const errEl = box.querySelector('#sched-error');
+    errEl.textContent = '';
+    const cron_expr = buildCronFromForm(box);
+    if (!cron_expr) { errEl.textContent = 'cron式を入力してください'; return; }
+    const res = await fetch(`/api/jobnets/${jobnetId}/schedules`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cron_expr, enabled: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) { errEl.textContent = data.error; return; }
+    schedules.push(data);
+    renderList();
+    box.querySelector('#sched-custom').value = '';
+  });
+
+  box.querySelector('#sched-close-btn').addEventListener('click', close);
+}
+
+function renderPalette(filter = '') {
+  const el = document.getElementById('job-palette');
+  const noJobsMsg = document.getElementById('no-jobs-msg');
+  if (jobs.length === 0) {
+    el.innerHTML = '';
+    noJobsMsg.style.display = '';
+    return;
+  }
+  noJobsMsg.style.display = 'none';
+  const f = filter.trim().toLowerCase();
+  const filtered = f ? jobs.filter((j) => j.name.toLowerCase().includes(f)) : jobs;
+  el.innerHTML = filtered.length === 0
+    ? '<p class="muted" style="padding:8px 2px;">一致するジョブがありません。</p>'
+    : filtered.map((j) => `
+      <button type="button" class="palette-item" data-add-job="${j.id}" title="キャンバスに追加">
+        <img src="${jobTypeOf(j.job_type).icon}" alt="">
+        <span class="name">${escapeHtml(j.name)}</span>
+        <span class="add-mark">＋</span>
+      </button>
+    `).join('');
+  el.querySelectorAll('[data-add-job]').forEach((b) => b.addEventListener('click', () => {
+    const job = jobs.find((j) => j.id === Number(b.dataset.addJob));
+    if (job) canvas.addNode({ id: job.id, name: job.name, icon: jobTypeOf(job.job_type).icon });
+  }));
+}
+
+function renderDetail(info) {
+  const el = document.getElementById('detail-body');
+  const closeBtn = document.getElementById('clear-selection-btn');
+  if (!info) {
+    el.innerHTML = '<p class="detail-empty">ノードまたは先行関係を選択すると詳細を表示します。<br>ダブルクリックまたは右クリックで共有ジョブの編集もできます。</p>';
+    closeBtn.style.display = 'none';
+    return;
+  }
+  closeBtn.style.display = '';
+  setRightCollapsed(false);
+
+  if (info.type === 'node') {
+    const job = jobs.find((j) => j.id === info.job_id);
+    const type = jobTypeOf(job?.job_type);
+    const predHtml = info.predecessors.length
+      ? `<ul>${info.predecessors.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`
+      : '<span class="muted">なし</span>';
+    const succHtml = info.successors.length
+      ? `<ul>${info.successors.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>`
+      : '<span class="muted">なし</span>';
+    el.innerHTML = `
+      <div class="detail-type-row"><img src="${info.icon ?? type.icon}" alt="">${escapeHtml(info.label ?? '')}</div>
+      <div class="detail-section">
+        <div class="detail-label">種別</div>
+        <div class="detail-value">${escapeHtml(type.label)}</div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-label">実行コマンド</div>
+        <div class="detail-value"><code>${escapeHtml(job?.command ?? '(不明)')}</code></div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-label">先行ジョブ</div>
+        <div class="detail-value">${predHtml}</div>
+      </div>
+      <div class="detail-section">
+        <div class="detail-label">後続ジョブ</div>
+        <div class="detail-value">${succHtml}</div>
+      </div>
+      <button type="button" class="danger" id="remove-placement-btn" style="width:100%; display:flex; align-items:center; justify-content:center; gap:6px;">
+        <img src="/icons/jobnet/delete.svg" alt="" style="width:16px;height:16px;"> 配置を削除
+      </button>
+    `;
+    document.getElementById('remove-placement-btn').addEventListener('click', () => canvas.removeSelected());
+  } else if (info.type === 'edge') {
+    el.innerHTML = `
+      <div class="detail-section">
+        <div class="detail-label">先行関係</div>
+        <div class="detail-value">${escapeHtml(info.from ?? '(不明)')} → ${escapeHtml(info.to ?? '(不明)')}</div>
+      </div>
+      <div class="detail-section">
+        <label>実行条件<select id="rule">
+          <option value="success">正常終了時のみ</option><option value="failed">異常終了時のみ</option>
+          <option value="code">終了コードが一致</option><option value="always">常に実行</option>
+        </select></label>
+        <input id="code" type="number" aria-label="終了コード" step="1">
+      </div>
+      <button type="button" class="danger" id="remove-edge-btn"  style="width:100%; display:flex; align-items:center; justify-content:center; gap:6px;">
+        <img src="/icons/jobnet/delete.svg" alt="" style="width:16px;height:16px;"> この先行関係を削除
+      </button>
+    `;
+    const rule = el.querySelector('#rule'), code = el.querySelector('#code');
+    rule.value = info.rule ?? 'success';
+    code.value = info.code ?? 0;
+    code.hidden = rule.value !== 'code';
+    rule.onchange = code.onchange = () => {
+      code.hidden = rule.value !== 'code';
+      canvas.setCondition(rule.value, code.hidden ? null : code.valueAsNumber);
+    };
+    document.getElementById('remove-edge-btn').addEventListener('click', () => canvas.removeSelected());
+  }
+}
+
+async function doSave() {
+  const name = nameInput.value.trim();
+  if (!name) {
+    showGraphError('ジョブネット名を入力してください');
+    nameInput.focus();
+    return;
+  }
+  const { nodes, edges } = canvas.getData();
+  const payload = {
+    name,
+    description: descInput.value,
+    webhook: hook.value.trim(), email: email.value.trim(),
+    nodes: nodes.map((n) => ({ temp_id: n.id, job_id: n.job_id, pos_x: n.x, pos_y: n.y })),
+    edges,
+  };
+  const res = await fetch(jobnetId ? `/api/jobnets/${jobnetId}` : '/api/jobnets', {
+    method: jobnetId ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { showGraphError(data.error); return; }
+  clearDirty();
+  if (!jobnetId) {
+    jobnetId = data.id;
+    history.replaceState(null, '', `/jobnets.html?id=${jobnetId}`);
+    document.getElementById('schedule-btn').disabled = false;
+  }
+  document.title = `${name} - ジョブネット編集 - Job Manager`;
+  toast('保存しました', { danger: false });
+}
+
+async function guardedNav(e) {
+  if (!dirty) return;
+  e.preventDefault();
+  const ok = await confirmModal('保存されていない変更があります。このまま移動しますか？', { confirmLabel: 'このまま移動', danger: true });
+  if (ok) {
+    dirty = false;
+    location.href = e.currentTarget.href;
+  }
+}
+document.querySelectorAll('nav a, #back-link').forEach((a) => a.addEventListener('click', guardedNav));
+window.addEventListener('beforeunload', (e) => {
+  if (!dirty) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+async function init() {
+  jobs = await fetch('/api/jobs').then((r) => r.json());
+  renderPalette();
+  document.getElementById('schedule-btn').disabled = !jobnetId;
+
+  if (jobnetId) {
+    const res = await fetch(`/api/jobnets/${jobnetId}`);
+    if (!res.ok) {
+      showGraphError('ジョブネットが見つかりません');
+      canvas.setData([], []);
+      return;
+    }
+    const jn = await res.json();
+    nameInput.value = jn.name;
+    hook.value = jn.webhook;
+    email.value = jn.email;
+    descInput.value = jn.description || '';
+    canvas.setData(
+      jn.nodes.map((n) => ({
+        id: n.node_id, job_id: n.job_id, label: n.job_name,
+        icon: jobTypeOf(n.job_type).icon, x: n.pos_x, y: n.pos_y,
+      })),
+      jn.edges.map((e) => ({ from: e.from_node_id, to: e.to_node_id, rule:e.rule, code:e.code })),
+    );
+    document.title = `${jn.name} - ジョブネット編集 - Job Manager`;
+  } else {
+    canvas.setData([], []);
+  }
+  clearDirty();
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>ジョブ管理 - Job Manager</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<nav>
+  <div class="brand"><span class="logo-mark">J</span>Job Manager</div>
+  <a href="/index.html">ダッシュボード</a>
+  <a href="/jobnets-list.html">ジョブネット</a>
+  <a href="/jobs.html" class="active">ジョブ</a>
+  <a href="/runs.html">実行履歴</a>
+</nav>
+<main>
+  <h1>ジョブ</h1>
+
+  <div class="card">
+    <h2 id="form-title">ジョブを追加</h2>
+    <form id="job-form">
+      <input type="hidden" id="job-id">
+      <div class="field">
+        <label>種別</label>
+        <div id="type-picker" class="row wrap"></div>
+      </div>
+      <div class="field">
+        <label>ジョブ名</label>
+        <input id="job-name" required placeholder="例: データ取得">
+      </div>
+      <div class="field">
+        <label>呼び出し先<select id="child_id"><option value="">シェルコマンドを実行</option></select></label>
+        <label for="job-command">実行コマンド</label>
+        <textarea id="job-command" rows="3" required placeholder="例: echo hello && sleep 1"></textarea>
+      </div>
+      <div class="field">
+        <div class="row wrap">
+          <label>再試行回数<input type="number" min="0" max="100" id="retries" value="0" required></label>
+          <label>再試行間隔（秒）<input type="number" min="0" max="2147483" id="retry_delay" value="0" required></label>
+          <label>タイムアウト（秒、0で無制限）<input type="number" min="0" max="2147483" id="timeout" value="0" required></label>
+        </div>
+        <details><summary>異常終了時の通知</summary><label>Webhook URL<input type="url" id="webhook" placeholder="https://…"></label>
+        <label>メールアドレス<input type="email" id="email"></label></details>
+        <label>説明（任意）</label>
+        <input id="job-description" placeholder="このジョブの説明">
+      </div>
+      <div class="row">
+        <button type="submit" id="job-submit">追加</button>
+        <button type="button" class="secondary" id="job-cancel" style="display:none;">キャンセル</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>ジョブ一覧</h2>
+    <table>
+      <thead><tr><th>ID</th><th></th><th>名前</th><th>コマンド</th><th>説明</th><th></th></tr></thead>
+      <tbody id="job-list"><tr><td colspan="5" class="empty">読み込み中...</td></tr></tbody>
+    </table>
+  </div>
+</main>
+<script type="module">
+import { JOB_TYPES, jobTypeOf } from '/js/job-types.js';
+import { escapeHtml, confirmModal, toast } from '/js/ui.js';
+
+let jobs = [];
+let selectedType = JOB_TYPES[0].id;
+
+function renderTypePicker() {
+  const el = document.getElementById('type-picker');
+  el.innerHTML = JOB_TYPES.map((t) => `
+    <button type="button" class="type-chip${t.id === selectedType ? ' selected' : ''}" data-type="${t.id}" title="${escapeHtml(t.label)}">
+      <img src="${t.icon}" alt=""><span>${escapeHtml(t.label)}</span>
+    </button>
+  `).join('');
+  el.querySelectorAll('[data-type]').forEach((b) => b.addEventListener('click', () => {
+    selectedType = b.dataset.type;
+    renderTypePicker();
+  }));
+}
+
+const child = document.getElementById('child_id');
+const command = document.getElementById('job-command');
+function toggleCommand() {
+  command.disabled = !!child.value;
+  command.required = !child.value;
+}
+child.onchange = toggleCommand;
+for (const net of await fetch('/api/jobnets').then(r=>r.json())) {
+  child.add(new Option('#'+net.id+' '+net.name,net.id));
+}
+async function load() {
+  jobs = await fetch('/api/jobs').then((r) => r.json());
+  render();
+}
+
+function render() {
+  const tbody = document.getElementById('job-list');
+  if (jobs.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">ジョブがまだありません。</td></tr>';
+    return;
+  }
+  tbody.innerHTML = jobs.map((j) => `
+    <tr>
+      <td>${j.id}</td>
+      <td><img src="${jobTypeOf(j.job_type).icon}" alt="${escapeHtml(jobTypeOf(j.job_type).label)}" title="${escapeHtml(jobTypeOf(j.job_type).label)}" width="20" height="20"></td>
+      <td>${escapeHtml(j.name)}</td>
+      <td><code>${escapeHtml(j.child_id ? 'ジョブネット #'+j.child_id : j.command)}</code></td>
+      <td>${escapeHtml(j.description || '')}</td>
+      <td class="row">
+        <button class="small secondary" data-edit="${j.id}">編集</button>
+        <button class="small danger" data-del="${j.id}">削除</button>
+      </td>
+    </tr>
+  `).join('');
+  tbody.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => startEdit(Number(b.dataset.edit))));
+  tbody.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => remove(Number(b.dataset.del))));
+}
+
+function startEdit(id) {
+  const j = jobs.find((x) => x.id === id);
+  document.getElementById('job-id').value = j.id;
+  document.getElementById('job-name').value = j.name;
+  document.getElementById('job-command').value = j.command;
+  document.getElementById('job-description').value = j.description || '';
+  for (const key of ['child_id','retries','retry_delay','timeout','webhook','email']) {
+    document.getElementById(key).value = j[key] ?? '';
+  }
+  toggleCommand();
+  selectedType = j.job_type;
+  renderTypePicker();
+  document.getElementById('form-title').textContent = `ジョブを編集 (#${j.id})`;
+  document.getElementById('job-submit').textContent = '更新';
+  document.getElementById('job-cancel').style.display = '';
+}
+
+function resetForm() {
+  document.getElementById('job-form').reset();
+  toggleCommand();
+  document.getElementById('job-id').value = '';
+  selectedType = JOB_TYPES[0].id;
+  renderTypePicker();
+  document.getElementById('form-title').textContent = 'ジョブを追加';
+  document.getElementById('job-submit').textContent = '追加';
+  document.getElementById('job-cancel').style.display = 'none';
+}
+
+async function remove(id) {
+  const ok = await confirmModal('このジョブを削除しますか？', { confirmLabel: '削除する', danger: true });
+  if (!ok) return;
+  const res = await fetch(`/api/jobs/${id}`, { method: 'DELETE' });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error); return; }
+  await load();
+}
+
+document.getElementById('job-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('job-id').value;
+  const payload = {
+    name: document.getElementById('job-name').value,
+    command: document.getElementById('job-command').value,
+    description: document.getElementById('job-description').value,
+    job_type: selectedType,
+    child_id: Number(child.value) || null,
+    retries: Number(document.getElementById('retries').value),
+    retry_delay: Number(document.getElementById('retry_delay').value),
+    timeout: Number(document.getElementById('timeout').value),
+    webhook: document.getElementById('webhook').value.trim(),
+    email: document.getElementById('email').value.trim(),
+  };
+  const res = await fetch(id ? `/api/jobs/${id}` : '/api/jobs', {
+    method: id ? 'PUT' : 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error); return; }
+  resetForm();
+  await load();
+});
+
+document.getElementById('job-cancel').addEventListener('click', resetForm);
+
+renderTypePicker();
+load().then(() => {
+  const editId = new URLSearchParams(location.search).get('edit');
+  if (editId && jobs.some((j) => j.id === Number(editId))) {
+    startEdit(Number(editId));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+});
+</script>
+</body>
+</html>
